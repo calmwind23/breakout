@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>ブロック崩し</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0a0a1a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Courier New', monospace;
+      color: #fff;
+    }
+    h1 {
+      font-size: 2rem;
+      letter-spacing: 0.3em;
+      margin-bottom: 16px;
+      color: #00e5ff;
+      text-shadow: 0 0 20px #00e5ff88;
+    }
+    #hud {
+      display: flex;
+      gap: 60px;
+      margin-bottom: 12px;
+      font-size: 1rem;
+      letter-spacing: 0.1em;
+    }
+    #hud span { color: #aaa; }
+    #hud strong { color: #fff; font-size: 1.2rem; }
+    canvas {
+      border: 2px solid #00e5ff44;
+      box-shadow: 0 0 40px #00e5ff22;
+      border-radius: 4px;
+    }
+    #message {
+      margin-top: 16px;
+      font-size: 1rem;
+      color: #aaa;
+      letter-spacing: 0.1em;
+      height: 1.4em;
+    }
+  </style>
+</head>
+<body>
+  <h1>BREAKOUT</h1>
+  <div id="hud">
+    <div><span>SCORE </span><strong id="scoreEl">0</strong></div>
+    <div><span>LEVEL </span><strong id="levelEl">1</strong></div>
+    <div><span>LIVES </span><strong id="livesEl">3</strong></div>
+  </div>
+  <canvas id="c" width="480" height="520"></canvas>
+  <div id="message">SPACE / クリックでスタート</div>
+
+  <script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('scoreEl');
+    const levelEl  = document.getElementById('levelEl');
+    const livesEl  = document.getElementById('livesEl');
+    const msgEl    = document.getElementById('message');
+
+    const W = canvas.width, H = canvas.height;
+
+    // --- Paddle ---
+    const PAD = { w: 80, h: 12, y: H - 40, x: W/2 - 40, speed: 6 };
+
+    // --- Ball ---
+    const BALL_R = 8;
+    let ball = {};
+
+    // --- Bricks ---
+    const COLS = 10, ROWS = 6;
+    const BW = 42, BH = 16, BPAD = 4;
+    const BRICK_OFFSET_X = (W - (COLS * (BW + BPAD) - BPAD)) / 2;
+    const BRICK_OFFSET_Y = 60;
+
+    const ROW_COLORS = [
+      ['#ff4d6d', '#ff1744'],
+      ['#ff9a3c', '#ff6d00'],
+      ['#ffe94d', '#ffd600'],
+      ['#69f0ae', '#00e676'],
+      ['#40c4ff', '#00b0ff'],
+      ['#b388ff', '#7c4dff'],
+    ];
+
+    let bricks = [];
+    let paddle = {};
+    let score = 0, lives = 3, level = 1;
+    let state = 'idle'; // idle | playing | paused | dead | win | over
+
+    function initBricks() {
+      bricks = [];
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          bricks.push({
+            x: BRICK_OFFSET_X + c * (BW + BPAD),
+            y: BRICK_OFFSET_Y + r * (BH + BPAD),
+            w: BW, h: BH,
+            alive: true,
+            color: ROW_COLORS[r][0],
+            dark:  ROW_COLORS[r][1],
+          });
+        }
+      }
+    }
+
+    function resetBall() {
+      const speed = 4 + (level - 1) * 0.5;
+      const angle = (Math.random() * 60 + 60) * Math.PI / 180; // 60~120 deg upward
+      ball = {
+        x: paddle.x + PAD.w / 2,
+        y: PAD.y - BALL_R - 2,
+        vx: Math.cos(angle) * speed * (Math.random() < 0.5 ? 1 : -1),
+        vy: -Math.abs(Math.sin(angle) * speed),
+        r: BALL_R,
+      };
+    }
+
+    function resetPaddle() {
+      paddle = { ...PAD };
+    }
+
+    function init() {
+      resetPaddle();
+      initBricks();
+      resetBall();
+    }
+
+    // --- Input ---
+    let keys = {};
+    document.addEventListener('keydown', e => {
+      keys[e.code] = true;
+      if (e.code === 'Space') handleAction();
+    });
+    document.addEventListener('keyup', e => { keys[e.code] = false; });
+    canvas.addEventListener('click', handleAction);
+
+    canvas.addEventListener('mousemove', e => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      paddle.x = mx - paddle.w / 2;
+      clampPaddle();
+    });
+
+    function clampPaddle() {
+      if (paddle.x < 0) paddle.x = 0;
+      if (paddle.x + paddle.w > W) paddle.x = W - paddle.w;
+    }
+
+    function handleAction() {
+      if (state === 'idle' || state === 'dead') {
+        state = 'playing';
+        msgEl.textContent = '';
+      } else if (state === 'over' || state === 'win') {
+        score = 0; lives = 3; level = 1;
+        init();
+        state = 'playing';
+        msgEl.textContent = '';
+        updateHUD();
+      }
+    }
+
+    // --- Collision helpers ---
+    function rectHit(ball, b) {
+      return ball.x + ball.r > b.x && ball.x - ball.r < b.x + b.w &&
+             ball.y + ball.r > b.y && ball.y - ball.r < b.y + b.h;
+    }
+
+    function resolveRect(ball, b) {
+      const overlapL = (ball.x + ball.r) - b.x;
+      const overlapR = (b.x + b.w) - (ball.x - ball.r);
+      const overlapT = (ball.y + ball.r) - b.y;
+      const overlapB = (b.y + b.h) - (ball.y - ball.r);
+      const minH = Math.min(overlapL, overlapR);
+      const minV = Math.min(overlapT, overlapB);
+      if (minH < minV) {
+        ball.vx = -ball.vx;
+        ball.x += (overlapL < overlapR) ? -overlapL : overlapR;
+      } else {
+        ball.vy = -ball.vy;
+        ball.y += (overlapT < overlapB) ? -overlapT : overlapB;
+      }
+    }
+
+    // --- Update ---
+    function update() {
+      if (state !== 'playing') return;
+
+      // Paddle movement
+      if (keys['ArrowLeft'])  { paddle.x -= paddle.speed; clampPaddle(); }
+      if (keys['ArrowRight']) { paddle.x += paddle.speed; clampPaddle(); }
+
+      ball.x += ball.vx;
+      ball.y += ball.vy;
+
+      // Wall bounces
+      if (ball.x - ball.r < 0)  { ball.vx = Math.abs(ball.vx);  ball.x = ball.r; }
+      if (ball.x + ball.r > W)  { ball.vx = -Math.abs(ball.vx); ball.x = W - ball.r; }
+      if (ball.y - ball.r < 0)  { ball.vy = Math.abs(ball.vy);  ball.y = ball.r; }
+
+      // Ball lost
+      if (ball.y - ball.r > H) {
+        lives--;
+        livesEl.textContent = lives;
+        if (lives <= 0) {
+          state = 'over';
+          msgEl.textContent = 'GAME OVER — SPACE / クリックで再スタート';
+        } else {
+          state = 'dead';
+          resetBall();
+          msgEl.textContent = 'SPACE / クリックで再開';
+        }
+        return;
+      }
+
+      // Paddle collision
+      if (rectHit(ball, { x: paddle.x, y: paddle.y, w: paddle.w, h: paddle.h })) {
+        // Angle based on hit position
+        const hit = (ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);
+        const angle = hit * 65 * Math.PI / 180;
+        const speed = Math.hypot(ball.vx, ball.vy);
+        ball.vx = Math.sin(angle) * speed;
+        ball.vy = -Math.abs(Math.cos(angle) * speed);
+        ball.y = paddle.y - ball.r;
+      }
+
+      // Brick collisions
+      let broken = 0;
+      for (const b of bricks) {
+        if (!b.alive) continue;
+        if (rectHit(ball, b)) {
+          resolveRect(ball, b);
+          b.alive = false;
+          score += 10 * level;
+          broken++;
+          break;
+        }
+      }
+      if (broken) scoreEl.textContent = score;
+
+      // Level clear
+      if (bricks.every(b => !b.alive)) {
+        level++;
+        levelEl.textContent = level;
+        if (level > 5) {
+          state = 'win';
+          msgEl.textContent = 'YOU WIN! — SPACE / クリックで再スタート';
+        } else {
+          initBricks();
+          resetPaddle();
+          resetBall();
+          state = 'dead';
+          msgEl.textContent = `LEVEL ${level} — SPACE / クリックでスタート`;
+        }
+      }
+    }
+
+    // --- Draw ---
+    function drawBall() {
+      ctx.save();
+      const grad = ctx.createRadialGradient(
+        ball.x - ball.r*0.3, ball.y - ball.r*0.3, ball.r*0.1,
+        ball.x, ball.y, ball.r
+      );
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(1, '#00e5ff');
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.shadowColor = '#00e5ff';
+      ctx.shadowBlur = 16;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawPaddle() {
+      const r = paddle.h / 2;
+      ctx.save();
+      ctx.shadowColor = '#00e5ff';
+      ctx.shadowBlur = 20;
+      // Body
+      ctx.beginPath();
+      ctx.roundRect(paddle.x, paddle.y, paddle.w, paddle.h, r);
+      const g = ctx.createLinearGradient(paddle.x, paddle.y, paddle.x, paddle.y + paddle.h);
+      g.addColorStop(0, '#40c4ff');
+      g.addColorStop(1, '#0077aa');
+      ctx.fillStyle = g;
+      ctx.fill();
+      // Highlight
+      ctx.beginPath();
+      ctx.roundRect(paddle.x + 4, paddle.y + 2, paddle.w - 8, r - 1, r/2);
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawBricks() {
+      for (const b of bricks) {
+        if (!b.alive) continue;
+        ctx.save();
+        ctx.shadowColor = b.color;
+        ctx.shadowBlur = 8;
+        // Shadow/dark
+        ctx.fillStyle = b.dark;
+        ctx.beginPath();
+        ctx.roundRect(b.x, b.y + 3, b.w, b.h - 3, 3);
+        ctx.fill();
+        // Main
+        const g = ctx.createLinearGradient(b.x, b.y, b.x, b.y + b.h);
+        g.addColorStop(0, b.color);
+        g.addColorStop(1, b.dark);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.roundRect(b.x, b.y, b.w, b.h - 2, 3);
+        ctx.fill();
+        // Highlight
+        ctx.fillStyle = 'rgba(255,255,255,0.25)';
+        ctx.beginPath();
+        ctx.roundRect(b.x + 3, b.y + 2, b.w - 6, 4, 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    function drawOverlay(text) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#00e5ff';
+      ctx.font = 'bold 2rem Courier New';
+      ctx.textAlign = 'center';
+      ctx.shadowColor = '#00e5ff';
+      ctx.shadowBlur = 30;
+      ctx.fillText(text, W/2, H/2);
+      ctx.restore();
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, W, H);
+
+      // Background grid
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+      for (let y = 0; y < H; y += 40) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+      ctx.restore();
+
+      drawBricks();
+      drawPaddle();
+      drawBall();
+
+      if (state === 'idle') drawOverlay('SPACE でスタート');
+      if (state === 'over') drawOverlay('GAME OVER');
+      if (state === 'win')  drawOverlay('CONGRATULATIONS!');
+    }
+
+    function updateHUD() {
+      scoreEl.textContent = score;
+      levelEl.textContent = level;
+      livesEl.textContent = lives;
+    }
+
+    function loop() {
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    init();
+    updateHUD();
+    loop();
+  </script>
+</body>
+</html>
